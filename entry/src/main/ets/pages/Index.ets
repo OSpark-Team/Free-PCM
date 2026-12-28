@@ -81,6 +81,7 @@ struct Index {
   private decoderTool: PcmDecoderTool = new PcmDecoderTool();
   private eq: PcmEqualizer = new PcmEqualizer();
   private currentDecoder: PcmStreamDecoder | null = null;
+  private sampleRequestId: number = 0;
   private bufferingTimerId: number = -1;
   private volTimerId: number = -1;
   private drcTimerId: number = -1;
@@ -313,7 +314,7 @@ struct Index {
   }
 
   // === 内部方法：初始化并开始新的播放 ===
-  private async startNewPlayback() {
+  private async startNewPlayback(): Promise<void> {
     if (this.isDecoding) return;
     let targetUrl = this.url.trim();
     if (!targetUrl) {
@@ -321,25 +322,33 @@ struct Index {
       return;
     }
 
+    this.isDecoding = true;
     if (targetUrl.startsWith("test")) {
+      const requestId: number = ++this.sampleRequestId;
       // 获取扩展名
       const ext = targetUrl.split(".").pop();
       try {
         const ctx = getContext(this) as common.UIAbilityContext;
-        const fileData = await ctx.resourceManager.getRawFileContent(`test.${ext}`);
-        const tempPath = ctx.filesDir + `/test.${ext}`;
-        const file = fs.openSync(tempPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
-        fs.writeSync(file.fd, fileData.buffer);
-        fs.closeSync(file);
+        const fileData: Uint8Array = await ctx.resourceManager.getRawFileContent(`test.${ext}`);
+        if (requestId !== this.sampleRequestId) return;
+        const tempPath: string = ctx.filesDir + `/test.${ext}`;
+        const file: fs.File = await fs.open(tempPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY);
+        try {
+          await fs.write(file.fd, fileData.buffer);
+        } finally {
+          await fs.close(file);
+        }
+        if (requestId !== this.sampleRequestId) return;
         targetUrl = tempPath;
       } catch (e) {
+        if (requestId !== this.sampleRequestId) return;
+        this.isDecoding = false;
         promptAction.showToast({ message: "文件读取失败" });
         return;
       }
     }
 
     this.isPlaying = true;
-    this.isDecoding = true;
     this.status = "正在初始化...";
     this.startBufferingWatchdog();
 
@@ -429,6 +438,7 @@ struct Index {
 
   // === 重置/停止逻辑 ===
   private async resetPlayback() {
+    this.sampleRequestId++;
     this.stopBufferingWatchdog();
     try {
       await this.player.stop();
